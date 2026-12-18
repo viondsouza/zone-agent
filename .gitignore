@@ -1,0 +1,12 @@
+# secrets: never commit
+.env
+.env.*
+*.key
+# local environment and caches
+.venv/
+__pycache__/
+*.pyc
+.claude/
+.DS_Store
+web/_*
+submission/LOOM_SCRIPT.md

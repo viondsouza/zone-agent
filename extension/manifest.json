@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Zone Agent for TradingView",
+  "version": "1.1.0",
+  "description": "AI agent panel on TradingView: live support/resistance, supply/demand, trend across timeframes, alerts, and an analyst you can ask. Uses no indicator slot.",
+  "permissions": [
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.tradingview.com/chart/*"
+      ],
+      "js": [
+        "keyguard.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.tradingview.com/chart/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "Zone Agent",
+    "default_icon": {
+      "48": "icon48.png"
+    }
+  }
+}

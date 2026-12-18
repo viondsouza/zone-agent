@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zone Agent — live S/R & trend</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #151b23; --line: #262f3a; --text: #d6dde6; --muted: #7d8896;
+    --up: #26a69a; --down: #ef5350; --res: 239, 83, 80; --sup: 38, 166, 154;
+    --supply: 255, 152, 0; --demand: 66, 165, 245;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 14px; margin: 0 12px 0 0; letter-spacing: .3px; }
+  input, select, button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font: inherit; }
+  button { cursor: pointer; } button:hover { border-color: #3d4a5a; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  #status { margin-left: auto; color: var(--muted); font-size: 12px; }
+  #status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
+  #status.live .dot { background: var(--up); box-shadow: 0 0 6px var(--up); }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  #chartWrap { position: relative; min-width: 0; }
+  #chart, #overlay { position: absolute; inset: 0; }
+  #overlay { pointer-events: none; z-index: 2; }
+  aside { border-left: 1px solid var(--line); overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
+  section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .price { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .trend-big { font-size: 15px; font-weight: 600; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; position: relative; margin: 6px 0 2px; }
+  .bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+  .bar b { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td { padding: 4px 2px; border-bottom: 1px solid var(--line); }
+  td.r { text-align: right; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .up { color: var(--up); } .down { color: var(--down); } .flat { color: var(--muted); }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-variant-numeric: tabular-nums; }
+  .kv span:nth-child(odd) { color: var(--muted); }
+  #alerts { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+  .alert { padding: 6px 8px; border-radius: 6px; background: var(--panel); border-left: 3px solid var(--muted); }
+  .alert.high { border-left-color: var(--down); } .alert.medium { border-left-color: #f0b429; }
+  .alert time { color: var(--muted); font-size: 11px; margin-right: 6px; }
+  #brief { white-space: pre-wrap; background: var(--panel); border-radius: 6px; padding: 10px; color: var(--text); min-height: 40px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: 11px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .muted { color: var(--muted); }
+  #err { color: var(--down); }
+</style>
+</head>
+<body>
+<header>
+  <h1>⌁ Zone Agent</h1>
+  <input id="symbol" value="BTCUSDT" size="12" title="Crypto: BTCUSDT, ETHUSDT… · Stocks/FX via Yahoo: AAPL, RELIANCE.NS, EURUSD=X, ^NSEI, GC=F" />
+  <select id="interval">
+    <option>1m</option><option>5m</option><option selected>15m</option><option>1h</option><option>4h</option><option>1d</option>
+  </select>
+  <button class="primary" id="go">Load</button>
+  <button id="notify" title="Desktop notifications for zone alerts">🔔 Alerts</button>
+  <span id="status"><span class="dot"></span><span id="statusText">connecting…</span></span>
+</header>
+<main>
+  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas></div>
+  <aside>
+    <section>
+      <div class="price" id="price">—</div>
+      <div class="muted" id="sub">—</div>
+      <div id="err"></div>
+    </section>
+    <section>
+      <h2>Trend</h2>
+      <div class="trend-big" id="trendLabel">—</div>
+      <div class="bar"><b></b><i id="trendBar"></i></div>
+      <div class="muted" id="trendDetail"></div>
+      <table id="mtf" style="margin-top:8px"></table>
+    </section>
+    <section>
+      <h2>Nearest levels</h2>
+      <div class="kv" id="nearest"></div>
+    </section>
+    <section>
+      <h2>Zones on chart</h2>
+      <div class="legend">
+        <span><i style="background:rgba(var(--res),.6)"></i>Resistance</span>
+        <span><i style="background:rgba(var(--sup),.6)"></i>Support</span>
+        <span><i style="background:rgba(var(--supply),.6)"></i>Supply</span>
+        <span><i style="background:rgba(var(--demand),.6)"></i>Demand</span>
+      </div>
+      <table id="zones" style="margin-top:6px"></table>
+    </section>
+    <section>
+      <h2>Alerts</h2>
+      <div id="alerts"><span class="muted">Watching…</span></div>
+    </section>
+    <section>
+      <h2>AI analyst brief</h2>
+      <button id="briefBtn">Ask the analyst</button>
+      <div id="brief" class="muted" style="margin-top:8px">Explains the current zones and trend in plain language (needs Anthropic credentials on the server).</div>
+    </section>
+  </aside>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const css = getComputedStyle(document.documentElement);
+const rgb = (name) => css.getPropertyValue(name).trim();
+const COLORS = { resistance: rgb("--res"), support: rgb("--sup"), supply: rgb("--supply"), demand: rgb("--demand") };
+
+const fmt = (x) => {
+  if (x == null || isNaN(x)) return "—";
+  const a = Math.abs(x), d = a >= 100 ? 2 : a >= 1 ? 4 : 6;
+  return x.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+};
+const trendClass = (s) => (s >= 25 ? "up" : s <= -25 ? "down" : "flat");
+
+// ---------------------------------------------------------------- chart
+const chart = LightweightCharts.createChart($("chart"), {
+  layout: { background: { color: "#0d1117" }, textColor: "#9aa5b1", fontSize: 11 },
+  grid: { vertLines: { color: "#161d26" }, horzLines: { color: "#161d26" } },
+  rightPriceScale: { borderColor: "#262f3a" },
+  timeScale: { borderColor: "#262f3a", timeVisible: true, secondsVisible: false, rightOffset: 8 },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  autoSize: true,
+});
+const candles = chart.addCandlestickSeries({
+  upColor: "#26a69a", downColor: "#ef5350", borderVisible: false, wickUpColor: "#26a69a", wickDownColor: "#ef5350",
+});
+const emaSeries = {
+  20: chart.addLineSeries({ color: "rgba(240,180,41,.8)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false }),
+  50: chart.addLineSeries({ color: "rgba(66,165,245,.8)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false }),
+  200: chart.addLineSeries({ color: "rgba(186,104,200,.8)", lineWidth: 2, priceLineVisible: false, lastValueVisible: false }),
+};
+
+let bars = [];
+let state = null; // latest analysis
+let priceLines = [];
+
+function emaCalc(values, n) {
+  const k = 2 / (n + 1); let prev; return values.map((v, i) => (prev = i === 0 ? v : v * k + prev * (1 - k)));
+}
+function drawEMAs() {
+  const closes = bars.map((b) => b.close);
+  for (const n of [20, 50, 200]) {
+    const e = emaCalc(closes, n);
+    emaSeries[n].setData(bars.map((b, i) => ({ time: b.time, value: e[i] })));
+  }
+}
+
+// --------------------------------------------------------------- zones overlay
+const canvas = $("overlay"), ctx = canvas.getContext("2d");
+function drawOverlay() {
+  const wrap = $("chartWrap"), dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr; canvas.height = h * dpr; canvas.style.width = w + "px"; canvas.style.height = h + "px";
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!state || !bars.length) return;
+  const ts = chart.timeScale();
+  const plotRight = w - chart.priceScale("right").width();
+  const firstVisible = ts.getVisibleRange()?.from ?? bars[0].time;
+
+  const labelYs = [];
+  for (const z of [...state.zones].sort((p, q) => q.strength - p.strength)) {
+    const yTop = candles.priceToCoordinate(z.top), yBot = candles.priceToCoordinate(z.bottom);
+    if (yTop == null || yBot == null) continue;
+    let x0 = ts.timeToCoordinate(z.first_time);
+    if (x0 == null) x0 = z.first_time < firstVisible ? 0 : plotRight;
+    const c = COLORS[z.kind], alpha = 0.08 + 0.22 * (z.strength / 100);
+    const top = Math.min(yTop, yBot), height = Math.max(2, Math.abs(yBot - yTop));
+    ctx.fillStyle = `rgba(${c},${alpha})`;
+    ctx.fillRect(x0, top, plotRight - x0, height);
+    ctx.strokeStyle = `rgba(${c},${0.35 + 0.5 * (z.strength / 100)})`;
+    ctx.lineWidth = 1;
+    ctx.setLineDash(z.kind === "supply" || z.kind === "demand" ? [4, 3] : []);
+    ctx.strokeRect(x0 + 0.5, top + 0.5, plotRight - x0 - 1, height - 1);
+    ctx.setLineDash([]);
+    ctx.fillStyle = `rgba(${c},.95)`;
+    ctx.font = "600 10px -apple-system, Inter, sans-serif";
+    const label = `${z.kind.toUpperCase()} · ${z.strength}${z.flipped ? " · flip" : ""}`;
+    const ly = height >= 13 ? top + 11 : top - 3;
+    if (!labelYs.some((y) => Math.abs(y - ly) < 12)) {  // skip labels that would overlap a stronger zone's
+      labelYs.push(ly);
+      ctx.fillText(label, Math.max(x0 + 4, 4), ly);
+    }
+  }
+
+  // BOS / CHoCH lines
+  for (const b of state.structure_breaks || []) {
+    const y = candles.priceToCoordinate(b.price);
+    const x1 = ts.timeToCoordinate(b.from_time), x2 = ts.timeToCoordinate(b.time);
+    if (y == null || x2 == null) continue;
+    const col = b.direction === "bullish" ? "rgba(38,166,154,.9)" : "rgba(239,83,80,.9)";
+    ctx.strokeStyle = col; ctx.setLineDash([2, 2]);
+    ctx.beginPath(); ctx.moveTo(x1 ?? 0, y); ctx.lineTo(x2, y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = col; ctx.font = "600 10px -apple-system, Inter, sans-serif";
+    ctx.fillText(b.type, ((x1 ?? 0) + x2) / 2 - 12, b.direction === "bullish" ? y - 4 : y + 12);
+  }
+}
+(function loop() { drawOverlay(); requestAnimationFrame(loop); })();
+
+function applyAnalysis(a, mtf) {
+  if (a.error) { $("err").textContent = a.error; return; }
+  state = a;
+  // Swing markers (HH/HL/LH/LL style dots)
+  const markers = (a.pivots || []).map((p) => ({
+    time: p.time, position: p.kind === "high" ? "aboveBar" : "belowBar",
+    color: p.kind === "high" ? "rgba(239,83,80,.7)" : "rgba(38,166,154,.7)", shape: "circle", size: 0.4,
+  }));
+  candles.setMarkers(markers.filter((m) => bars.some((b) => b.time === m.time)).sort((x, y) => x.time - y.time));
+
+  // Price lines for nearest S/R
+  priceLines.forEach((l) => candles.removePriceLine(l)); priceLines = [];
+  if (a.nearest_resistance) priceLines.push(candles.createPriceLine({ price: a.nearest_resistance.bottom, color: "#ef5350", lineWidth: 1, lineStyle: 2, title: "R" }));
+  if (a.nearest_support) priceLines.push(candles.createPriceLine({ price: a.nearest_support.top, color: "#26a69a", lineWidth: 1, lineStyle: 2, title: "S" }));
+
+  // Side panel
+  const t = a.trend;
+  $("trendLabel").textContent = t.label; $("trendLabel").className = "trend-big " + trendClass(t.score);
+  const bar = $("trendBar"), pct = Math.abs(t.score) / 2;
+  bar.style.left = t.score >= 0 ? "50%" : 50 - pct + "%"; bar.style.width = pct + "%";
+  bar.style.background = t.score >= 25 ? "var(--up)" : t.score <= -25 ? "var(--down)" : "var(--muted)";
+  $("trendDetail").textContent = `Score ${t.score} · ADX ${t.adx} · structure ${t.structure.labels.join("/") || "—"} · EMA50 slope ${t.ema50_slope_atr} ATR`;
+  if (mtf) {
+    $("mtf").innerHTML = Object.entries(mtf).map(([iv, m]) =>
+      `<tr><td>${iv}</td><td class="${trendClass(m.score)}">${m.label}</td><td class="r ${trendClass(m.score)}">${m.score > 0 ? "+" : ""}${m.score}</td></tr>`).join("");
+  }
+  const ns = a.nearest_support, nr = a.nearest_resistance;
+  $("nearest").innerHTML = `
+    <span>Resistance</span><span class="down">${nr ? fmt(nr.bottom) + " – " + fmt(nr.top) + ` (${((nr.bottom - a.price) / a.atr).toFixed(2)} ATR)` : "none above"}</span>
+    <span>Support</span><span class="up">${ns ? fmt(ns.bottom) + " – " + fmt(ns.top) + ` (${((a.price - ns.top) / a.atr).toFixed(2)} ATR)` : "none below"}</span>
+    <span>ATR(14)</span><span>${fmt(a.atr)}</span>
+    <span>EMA 20/50/200</span><span>${fmt(t.ema20)} / ${fmt(t.ema50)} / ${fmt(t.ema200)}</span>`;
+  const zs = [...a.zones].sort((x, y) => y.mid - x.mid);
+  $("zones").innerHTML = zs.map((z) => {
+    const c = COLORS[z.kind];
+    return `<tr><td><span class="tag" style="background:rgba(${c},.18);color:rgb(${c})">${z.kind}</span></td>
+      <td class="r">${fmt(z.bottom)} – ${fmt(z.top)}</td><td class="r muted" title="strength">${z.strength}</td></tr>`;
+  }).join("");
+}
+
+// ---------------------------------------------------------------- alerts
+let notifyOn = false;
+$("notify").onclick = async () => {
+  if (!("Notification" in window)) return;
+  notifyOn = (await Notification.requestPermission()) === "granted";
+  $("notify").textContent = notifyOn ? "🔔 Alerts on" : "🔕 Blocked";
+};
+function pushAlert(a) {
+  const box = $("alerts");
+  if (box.querySelector(".muted")) box.innerHTML = "";
+  const el = document.createElement("div");
+  el.className = "alert " + a.level;
+  el.innerHTML = `<time>${new Date().toLocaleTimeString()}</time>${a.msg}`;
+  box.prepend(el);
+  while (box.children.length > 40) box.lastChild.remove();
+  if (notifyOn) new Notification(`${$("symbol").value.toUpperCase()} · Zone Agent`, { body: a.msg });
+}
+
+// ---------------------------------------------------------------- live feed
+let ws;
+function setStatus(text, live) { $("statusText").textContent = text; $("status").className = live ? "live" : ""; }
+function connect() {
+  if (ws) ws.close();
+  const symbol = $("symbol").value.trim().toUpperCase(), interval = $("interval").value;
+  history.replaceState(null, "", `?symbol=${encodeURIComponent(symbol)}&interval=${interval}`);
+  $("err").textContent = ""; $("alerts").innerHTML = '<span class="muted">Watching…</span>';
+  setStatus("loading " + symbol + "…", false);
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?symbol=${encodeURIComponent(symbol)}&interval=${interval}`);
+  const me = ws;
+  ws.onmessage = (ev) => {
+    if (me !== ws) return;
+    const m = JSON.parse(ev.data);
+    if (m.type === "error") { $("err").textContent = m.msg; setStatus("error", false); return; }
+    if (m.type === "snapshot") {
+      bars = m.candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+      candles.setData(bars); drawEMAs(); chart.timeScale().fitContent();
+      applyAnalysis(m.analysis, m.mtf);
+      for (const a of m.analysis.alerts || []) pushAlert(a);
+      setStatus(`live · ${symbol} ${interval}`, true);
+    } else if (m.type === "tick") {
+      const c = m.candle, bar = { time: c.time, open: c.open, high: c.high, low: c.low, close: c.close };
+      if (bars.length && bars[bars.length - 1].time === c.time) bars[bars.length - 1] = bar; else bars.push(bar);
+      candles.update(bar);
+      const prevClose = bars.length > 1 ? bars[bars.length - 2].close : c.open;
+      $("price").textContent = fmt(c.close);
+      $("price").className = "price " + (c.close >= prevClose ? "up" : "down");
+      $("sub").textContent = `${symbol} · ${interval} · ${new Date().toLocaleTimeString()}`;
+    } else if (m.type === "analysis") {
+      drawEMAs(); applyAnalysis(m.analysis, m.mtf);
+    } else if (m.type === "alert") {
+      pushAlert(m);
+    }
+  };
+  ws.onclose = () => { if (me === ws) { setStatus("disconnected — retrying", false); setTimeout(connect, 3000); } };
+}
+
+$("briefBtn").onclick = async () => {
+  const symbol = $("symbol").value.trim().toUpperCase(), interval = $("interval").value;
+  $("brief").className = "muted"; $("brief").textContent = "Analysing…"; $("briefBtn").disabled = true;
+  try {
+    const r = await fetch(`/api/brief?symbol=${encodeURIComponent(symbol)}&interval=${interval}`);
+    const j = await r.json();
+    $("brief").className = ""; $("brief").textContent = j.brief || ("Unavailable: " + j.error);
+  } catch (e) { $("brief").textContent = "Error: " + e; }
+  $("briefBtn").disabled = false;
+};
+
+$("go").onclick = connect;
+$("symbol").addEventListener("keydown", (e) => e.key === "Enter" && connect());
+$("interval").onchange = connect;
+const q = new URLSearchParams(location.search);
+if (q.get("symbol")) $("symbol").value = q.get("symbol");
+if (q.get("interval")) $("interval").value = q.get("interval");
+connect();
+</script>
+</body>
+</html>

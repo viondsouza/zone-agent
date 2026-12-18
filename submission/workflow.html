@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zone Agent workflow</title>
+<meta name="claude:search" content="Architecture and workflow of Zone Agent, an AI trading assistant inside TradingView. A diagram shows how the Chrome extension, Python server, market data, backtest engine and LLM connect, followed by what the LLM does, its guardrails, forward-test results and known faults. Reads like an engineering one-pager or system design doc.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#f6f6f7,#1d1f22);--ink:light-dark(#111,#ececec);--sub:light-dark(#4d5157,#a3a7ad);--line:light-dark(#cfd1d5,#2e3136);--acc:#ff4f00;--up:light-dark(#0a7d55,#3ecf8e);--down:light-dark(#c4271b,#ff6b5e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:28px 20px 60px}
+h1{font-weight:600;font-size:clamp(32px,5vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px}
+h2{font-weight:600;font-size:26px;line-height:1.15;letter-spacing:-.01em;margin:0 0 14px}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:19px;color:var(--sub);max-width:62ch}
+.lede b{color:var(--ink)}
+section{border-top:2px solid var(--ink);padding-top:22px;margin-top:44px}
+figure{margin:24px 0 0;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+figure svg{width:100%;height:auto;display:block}
+figcaption{color:var(--sub);font-size:14px;margin-top:10px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.box p{font-size:15px;color:var(--sub);margin:0}
+ol.steps{list-style:none;padding:0;margin:0;display:grid;gap:10px;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px 1fr;gap:12px;align-items:start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+ol.steps li::before{content:counter(s);font:700 28px/1 Geist;color:var(--acc)}
+ol.steps b{display:block}
+ol.steps span{color:var(--sub);font-size:15px}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 7px;border-radius:5px;margin-left:6px;vertical-align:2px}
+.tag.code{background:light-dark(#dfe1e4,#2a2d31);color:var(--sub)}.tag.llm{background:var(--acc);color:#fff}
+.bars{display:grid;gap:8px;max-width:760px}
+.bar{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr) 64px;gap:12px;align-items:center;font-size:15px}
+.bar .t{height:22px;position:relative;background:linear-gradient(var(--line),var(--line)) 50% 0/1px 100% no-repeat}
+.bar i{position:absolute;top:3px;bottom:3px;border-radius:3px}
+.bar b{text-align:right;font-variant-numeric:tabular-nums}
+.bar small{display:block;color:var(--sub);font-size:13px}
+.fault{border-left:4px solid var(--acc)}
+.fault h3{font-size:18px}
+.fault dl{margin:8px 0 0;display:grid;gap:6px}
+.fault dt{font-weight:600;font-size:14px}
+.fault dd{margin:0 0 4px;color:var(--sub);font-size:15px}
+pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;font:500 14px/1.6 "Geist Mono",ui-monospace,monospace;margin:0}
+code{font-family:"Geist Mono",ui-monospace,monospace;font-size:.92em}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{white-space:nowrap;font-family:"Geist Mono",ui-monospace,monospace;font-size:14px}
+.note{font-size:14px;color:var(--sub);margin-top:10px}
+.copy{float:right;font:600 14px Geist;padding:8px 14px;min-height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;margin:0 0 8px 8px}
+.copy:focus-visible{outline:2px solid var(--acc)}
+@media(max-width:600px){.bar{grid-template-columns:minmax(0,1fr) 56px}.bar .t{grid-column:1/-1;grid-row:2}}
+</style>
+</head>
+<body>
+<main>
+<h1>Zone Agent: code finds the trades, the AI decides, guardrails check it</h1>
+<p class="lede">An AI trading assistant that runs as a panel inside TradingView. It is built for retail traders on small accounts who trade gold, forex and Indian indices. <b>Every price and win rate comes from deterministic code; the LLM only judges context and news, and its answer is checked before you see it.</b></p>
+
+<figure>
+<svg viewBox="0 0 1000 500" role="img" aria-label="Zone Agent data flow. TradingView chart to Chrome extension, to local Python server, which fetches candles from Binance and Yahoo, computes zones and backtests in code, then calls the LLM twice (news with web search, then decision with setups and chart screenshot); guardrails validate the answer, which returns to the panel with trade tracker, risk guards and journal." font-family="Geist, system-ui, sans-serif" font-size="13">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff4f00"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="20" y="20" width="220" height="470" rx="12" stroke-dasharray="5 4" opacity=".5"/>
+<rect x="300" y="20" width="410" height="470" rx="12" stroke-dasharray="5 4" opacity=".5"/>
+<rect x="40" y="56" width="180" height="56" rx="8"/>
+<rect x="40" y="170" width="180" height="76" rx="8" stroke-width="2.5"/>
+<rect x="40" y="330" width="180" height="104" rx="8"/>
+<rect x="330" y="56" width="160" height="56" rx="8"/>
+<rect x="330" y="150" width="160" height="96" rx="8"/>
+<rect x="760" y="56" width="220" height="56" rx="8"/>
+<rect x="330" y="396" width="360" height="76" rx="8" stroke-width="2.5"/>
+</g>
+<g fill="none" stroke="#ff4f00">
+<rect x="520" y="150" width="170" height="56" rx="8" stroke-width="1.5"/>
+<rect x="520" y="256" width="170" height="96" rx="8" stroke-width="2.5"/>
+<rect x="760" y="150" width="220" height="202" rx="8" stroke-width="1.5"/>
+</g>
+<g fill="currentColor">
+<text x="30" y="42" font-weight="600" opacity=".7">Your browser</text>
+<text x="310" y="42" font-weight="600" opacity=".7">Local Python server (FastAPI)</text>
+<text x="770" y="42" font-weight="600" opacity=".7">Outside services</text>
+<text x="130" y="80" text-anchor="middle" font-weight="600">TradingView chart</text>
+<text x="130" y="98" text-anchor="middle" opacity=".7">ticker · timeframe · price</text>
+<text x="130" y="196" text-anchor="middle" font-weight="600">Chrome extension panel</text>
+<text x="130" y="214" text-anchor="middle" opacity=".7">reads chart + screenshot</text>
+<text x="130" y="232" text-anchor="middle" opacity=".7">Signal · Levels · Ask · Journal</text>
+<text x="130" y="356" text-anchor="middle" font-weight="600">Saved in the browser</text>
+<text x="130" y="376" text-anchor="middle" opacity=".7">trade tracker</text>
+<text x="130" y="394" text-anchor="middle" opacity=".7">risk guards</text>
+<text x="130" y="412" text-anchor="middle" opacity=".7">journal + lessons ($)</text>
+<text x="410" y="80" text-anchor="middle" font-weight="600">data.py</text>
+<text x="410" y="98" text-anchor="middle" opacity=".7">3,000 candles</text>
+<text x="410" y="176" text-anchor="middle" font-weight="600">analysis + setups</text>
+<text x="410" y="196" text-anchor="middle" opacity=".7">zones · trend · structure</text>
+<text x="410" y="214" text-anchor="middle" opacity=".7">backtest after costs</text>
+<text x="410" y="232" text-anchor="middle" opacity=".7">market grade A–D</text>
+<text x="605" y="174" text-anchor="middle" font-weight="600">LLM call 1 · news</text>
+<text x="605" y="192" text-anchor="middle" opacity=".7">headlines + events</text>
+<text x="605" y="282" text-anchor="middle" font-weight="600">LLM call 2 · decision</text>
+<text x="605" y="302" text-anchor="middle" opacity=".7">setups JSON + grades</text>
+<text x="605" y="320" text-anchor="middle" opacity=".7">+ news + chart image</text>
+<text x="605" y="338" text-anchor="middle" opacity=".7">→ BUY / SELL / NO TRADE</text>
+<text x="510" y="424" text-anchor="middle" font-weight="600">Guardrails in code (_finish)</text>
+<text x="510" y="444" text-anchor="middle" opacity=".7">pick must be a real setup · direction forced</text>
+<text x="510" y="462" text-anchor="middle" opacity=".7">probability ±10 pts of history · grade D → NO TRADE</text>
+<text x="870" y="80" text-anchor="middle" font-weight="600">Binance · Yahoo Finance</text>
+<text x="870" y="98" text-anchor="middle" opacity=".7">candles (free feeds)</text>
+<text x="870" y="234" text-anchor="middle" font-weight="600">LLM via OpenRouter</text>
+<text x="870" y="254" text-anchor="middle" opacity=".7">Gemini (or Claude)</text>
+<text x="870" y="272" text-anchor="middle" opacity=".7">web-search plugin</text>
+</g>
+<g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#a)">
+<path d="M130 112V168"/>
+<path d="M220 196H328"/>
+<path d="M492 84H758" marker-start="url(#a)"/>
+<path d="M410 112V148"/>
+<path d="M490 220H505V300H518"/>
+<path d="M605 352V394"/>
+<path d="M330 434H262V232H222"/>
+<path d="M130 246V328"/>
+</g>
+<g stroke="#ff4f00" stroke-width="2" fill="none" marker-end="url(#o)">
+<path d="M692 178H758" marker-start="url(#o)"/>
+<path d="M692 304H758" marker-start="url(#o)"/>
+<path d="M605 206V254"/>
+</g>
+<g fill="currentColor" font-size="12" opacity=".8">
+<text x="226" y="188">request + image</text>
+<text x="625" y="76" text-anchor="middle">fetch candles</text>
+<text x="725" y="170" text-anchor="middle">search</text>
+<text x="725" y="296" text-anchor="middle">prompt</text>
+<text x="725" y="324" text-anchor="middle">answer</text>
+<text x="612" y="236">news summary</text>
+<text x="612" y="380">raw answer</text>
+<text x="268" y="384">checked</text>
+<text x="268" y="398">decision</text>
+<text x="138" y="294">take trade</text>
+</g>
+</svg>
+<figcaption>Orange is where the LLM is involved. Everything else, including every price level and win rate, is ordinary code. Questions in the Ask tab use the same live analysis as context.</figcaption>
+</figure>
+
+<section>
+<h2>What happens when you press “Analyze & decide”</h2>
+<ol class="steps">
+<li><div><b>Read the chart <span class="tag code">code</span></b><span>The extension reads the ticker, timeframe and live price from TradingView. It also takes a screenshot of the chart and reads the indicator values in the legend.</span></div></li>
+<li><div><b>Get the data <span class="tag code">code</span></b><span>The server pulls up to 3,000 candles: Binance for crypto and gold (via the PAXG token), Yahoo Finance for forex, indices and stocks. The candles are shifted to match your chart's price.</span></div></li>
+<li><div><b>Find zones and setups <span class="tag code">code</span></b><span>Support and resistance zones, trend on four timeframes and market structure. From those, three setup types: trend pullback, breakout retest and range fade. Each has an entry, stop and two targets.</span></div></li>
+<li><div><b>Backtest and grade <span class="tag code">code</span></b><span>Each setup is replayed candle by candle with no look-ahead, after spread and fees. The market gets a grade from A to D based on how the whole method has done there. Setups that lose money are hidden.</span></div></li>
+<li><div><b>Read the news <span class="tag llm">LLM call 1</span></b><span>A news-analyst prompt with web search finds today's headlines and upcoming high-impact events for this instrument, with source links.</span></div></li>
+<li><div><b>Decide <span class="tag llm">LLM call 2</span></b><span>The decision prompt gets the setups as JSON, their grades and stats, the news summary and the chart image. It picks one setup or NO TRADE and explains why, listing the risks, what would prove it wrong, and how to manage the trade.</span></div></li>
+<li><div><b>Check the answer <span class="tag code">code</span></b><span>Guardrails make sure the pick is a real setup and force its direction to match. The probability is clamped to within 10 points of the historical win rate (max 75%), and grade D, or anything below B in 1-trade-per-day mode, becomes NO TRADE.</span></div></li>
+<li><div><b>Track, protect, learn <span class="tag code">code</span></b><span>If you take the trade, the panel follows it with a trailing stop and desktop alerts. Risk guards set the position size in lots, a daily loss limit, max trades per day and a pause after a loss. The journal records results in R and dollars and turns them into lessons.</span></div></li>
+</ol>
+</section>
+
+<section>
+<h2>What the LLM is, and isn't, allowed to do</h2>
+<div class="cols">
+<div class="box"><h3>It does</h3><p>Weighs context a backtest can't see: today's news, upcoming central-bank or CPI events, what the chart screenshot and indicators show, and whether the timeframes agree. It explains the decision in plain language, and answers follow-up questions in the Ask tab using the live zones.</p></div>
+<div class="box"><h3>It can't</h3><p>Invent a price level: it picks a setup by number. Flip a setup's direction. Claim a probability far from the measured win rate, because LLMs are overconfident. Trade a grade D market. Place real orders: the tool only tracks, and you trade in your own broker.</p></div>
+<div class="box"><h3>Model</h3><p>Gemini through OpenRouter (<code>agent/llm.py</code>), with the OpenRouter web plugin for news. Claude can be swapped in by credentials alone; the prompts and guardrails stay the same.</p></div>
+</div>
+</section>
+
+<section>
+<h2>Does the grade mean anything? Forward test after costs</h2>
+<p>Each market was graded on only its older 70% of history. These bars show what its setups did afterwards on the newer 30%, in R per trade (1R = the amount risked).</p>
+<div class="bars" id="bars"></div>
+<p class="note">7 markets × 3 timeframes (15m, 1h, 4h), up to 3,000 candles each, one forward period. This is evidence, not proof. Full tables: <code>reports/backtest.md</code>, rebuilt with <code>python -m agent.report</code>.</p>
+</section>
+
+<section>
+<h2>Two known faults</h2>
+<div class="cols">
+<div class="box fault"><h3>1 · Slow, and the news is trusted blindly</h3>
+<dl><dt>What's wrong</dt><dd>A decision takes about 45–50 seconds. The news comes from whatever web search returns: the model summarises it and sources are shown, but nothing checks that a headline is correct or current.</dd>
+<dt>Why</dt><dd>Two LLM calls run one after the other, and the first does live web searches each time.</dd>
+<dt>Fix</dt><dd>Use an economic-calendar API for events, cache news per symbol for 15 minutes, start the news call as soon as a chart opens (in parallel with the analysis), and stream the answer.</dd></dl></div>
+<div class="box fault"><h3>2 · The evidence behind the grades is thin</h3>
+<dl><dt>What's wrong</dt><dd>Grades rest on one train/test split across 7 markets. A single setup's own past result did not predict its future (correlation about 0).</dd>
+<dt>Why</dt><dd>Small samples per setup, plus one test period: the newer period was a falling market, which flattered short trades regardless of skill.</dd>
+<dt>Fix</dt><dd>Rolling walk-forward tests over many windows, more markets and longer history, plus a paper-trading log that checks each live grade against what actually happened.</dd></dl></div>
+</div>
+</section>
+
+<section>
+<h2>Run it yourself</h2>
+<button class="copy" id="cp">Copy</button>
+<pre id="cmd">python3 -m venv .venv &amp;&amp; .venv/bin/pip install -r requirements.txt
+echo "OPENROUTER_API_KEY=your-own-key" &gt; .env      # never commit this file
+./start.sh                                          # server on localhost:8000
+# Chrome → chrome://extensions → Developer mode → Load unpacked → extension/
+# Open any chart on tradingview.com</pre>
+<p class="note">No API key is included anywhere in the project. Without one, zones, setups and backtests still work; only the AI decision and chat are off.</p>
+</section>
+
+<section>
+<h2>Where things live</h2>
+<div class="scroll"><table>
+<tr><td>extension/content.js</td><td>The panel: reads the chart, tabs, trade tracker, risk guards, journal</td></tr>
+<tr><td>extension/keyguard.js</td><td>Stops TradingView's keyboard shortcuts from stealing typing in the panel</td></tr>
+<tr><td>agent/server.py</td><td>FastAPI endpoints: /api/setups, /api/decide, /api/ask</td></tr>
+<tr><td>agent/analysis.py</td><td>Zones, trend and structure engine (no look-ahead)</td></tr>
+<tr><td>agent/setups.py</td><td>Setups, backtest, exit plans, market grade</td></tr>
+<tr><td>agent/decide.py</td><td>The two LLM calls and the guardrails</td></tr>
+<tr><td>agent/llm.py</td><td>Picks Claude or OpenRouter, reads the key from .env</td></tr>
+<tr><td>agent/report.py</td><td>Multi-market backtest report</td></tr>
+</table></div>
+<p class="note">Decision support only. It is not financial advice and never places trades.</p>
+</section>
+</main>
+<script>
+{
+const rows=[["Grade A · NIFTY 50",0.17,"307 trades"],["Grade B · Gold, S&P 500",0.09,"742 trades"],["Grade C · GBPUSD",-0.03,"487 trades"],["Grade D · BTC, ETH, EURUSD",-0.05,"1,374 trades"],["Random entries",0.02,"2,821 trades · baseline"]];
+const max=0.2;
+document.getElementById("bars").innerHTML=rows.map(([n,v,s])=>{const w=Math.abs(v)/max*50,l=v>=0?50:50-w,c=v>=0?"var(--up)":"var(--down)";return `<div class="bar"><div>${n}<small>${s}</small></div><div class="t"><i style="left:${l}%;width:${w}%;background:${n.startsWith("Random")?"var(--sub)":c}"></i></div><b style="color:${n.startsWith("Random")?"var(--sub)":c}">${v>0?"+":""}${v.toFixed(2)}R</b></div>`}).join("");
+const b=document.getElementById("cp");
+b.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(document.getElementById("cmd").textContent);b.textContent="Copied"}catch{b.textContent="Select and copy"}setTimeout(()=>b.textContent="Copy",1800)});
+}
+</script>
+</body>
+</html>
